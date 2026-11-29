@@ -17,6 +17,7 @@ VDF_DISTANCE_MAPPING = {
     "manhattan": VectorDistances.MANHATTAN,
 }
 
+
 class ImportWeaviate(ImportVDB):
     DB_NAME_SLUG = DBNames.WEAVIATE
 
@@ -27,7 +28,9 @@ class ImportWeaviate(ImportVDB):
         )
         parser_weaviate.add_argument("--url", type=str, help="URL of Weaviate instance")
         parser_weaviate.add_argument("--api_key", type=str, help="Weaviate API key")
-        parser_weaviate.add_argument("--batch_size", type=int, help="Batch size for import", default=100)
+        parser_weaviate.add_argument(
+            "--batch_size", type=int, help="Batch size for import", default=100
+        )
 
     @classmethod
     def import_vdb(cls, args):
@@ -95,12 +98,12 @@ class ImportWeaviate(ImportVDB):
                 class_name = index_entry["index_name"]
                 if not class_name[0].isupper():
                     class_name = class_name[0].upper() + class_name[1:]
-                
+
                 if self.client.collections.exists(class_name):
                     collection = self.client.collections.get(class_name)
                 else:
                     collection = self.create_collection(class_name, index_entry)
-                
+
                 self.import_to_collection(collection, index_entry)
 
     def create_collection(self, class_name, index_entry):
@@ -108,16 +111,18 @@ class ImportWeaviate(ImportVDB):
         parquet_files = [f for f in os.listdir(data_path) if f.endswith(".parquet")]
         if not parquet_files:
             raise Exception(f"No parquet files found in {data_path}")
-        
-        df_sample = pd.read_parquet(os.path.join(data_path, parquet_files[0]), engine='pyarrow').head(1)
-        
+
+        df_sample = pd.read_parquet(
+            os.path.join(data_path, parquet_files[0]), engine="pyarrow"
+        ).head(1)
+
         properties = []
         vector_columns = index_entry.get("vector_columns", ["vector"])
-        
+
         for col in df_sample.columns:
             if col == "id" or col in vector_columns:
                 continue
-            
+
             dtype = df_sample[col].dtype
             weaviate_type = DataType.TEXT
             if pd.api.types.is_integer_dtype(dtype):
@@ -126,22 +131,23 @@ class ImportWeaviate(ImportVDB):
                 weaviate_type = DataType.NUMBER
             elif pd.api.types.is_bool_dtype(dtype):
                 weaviate_type = DataType.BOOL
-            
+
             properties.append(Property(name=col, data_type=weaviate_type))
-        
-        dist_metric = VDF_DISTANCE_MAPPING.get(index_entry.get("distance_metric", "cosine"), VectorDistances.COSINE)
-        
+
+        dist_metric = VDF_DISTANCE_MAPPING.get(
+            index_entry.get("distance_metric", "cosine"), VectorDistances.COSINE
+        )
+
         vector_config = {}
-        if len(vector_columns) > 1 or (len(vector_columns) == 1 and vector_columns[0] != "vector"):
+        if len(vector_columns) > 1 or (
+            len(vector_columns) == 1 and vector_columns[0] != "vector"
+        ):
             for vc in vector_columns:
                 vector_config[vc] = Configure.NamedVectors.none(
-                    name=vc,
-                    distance_metric=dist_metric
+                    name=vc, distance_metric=dist_metric
                 )
             self.client.collections.create(
-                name=class_name,
-                properties=properties,
-                vector_config=vector_config
+                name=class_name, properties=properties, vector_config=vector_config
             )
         else:
             self.client.collections.create(
@@ -150,50 +156,56 @@ class ImportWeaviate(ImportVDB):
                 vectorizer_config=Configure.Vectorizer.none(),
                 vector_index_config=Configure.VectorIndex.hnsw(
                     distance_metric=dist_metric
-                )
+                ),
             )
-        
+
         return self.client.collections.get(class_name)
 
     def import_to_collection(self, collection, index_entry):
         data_path = os.path.join(self.args["dir"], index_entry["data_path"])
         parquet_files = [f for f in os.listdir(data_path) if f.endswith(".parquet")]
-        
+
         vector_columns = index_entry.get("vector_columns", ["vector"])
-        
+
         for file in tqdm(parquet_files, desc=f"Importing {index_entry['index_name']}"):
             file_path = os.path.join(data_path, file)
-            df = pd.read_parquet(file_path, engine='pyarrow')
-            
+            df = pd.read_parquet(file_path, engine="pyarrow")
+
             with collection.batch.dynamic() as batch:
                 for _, row in df.iterrows():
                     properties = row.drop(["id"] + vector_columns).to_dict()
                     properties = {k: v for k, v in properties.items() if pd.notna(v)}
-                    
+
                     vector = None
                     if len(vector_columns) == 1 and vector_columns[0] == "vector":
-                        vector = row["vector"].tolist() if hasattr(row["vector"], "tolist") else row["vector"]
+                        vector = (
+                            row["vector"].tolist()
+                            if hasattr(row["vector"], "tolist")
+                            else row["vector"]
+                        )
                     else:
                         vector = {}
                         for vc in vector_columns:
                             if vc in row and row[vc] is not None:
-                                vector[vc] = row[vc].tolist() if hasattr(row[vc], "tolist") else row[vc]
-                    
+                                vector[vc] = (
+                                    row[vc].tolist()
+                                    if hasattr(row[vc], "tolist")
+                                    else row[vc]
+                                )
+
                     obj_id = row["id"]
                     try:
                         uuid.UUID(str(obj_id))
                     except ValueError:
                         obj_id = uuid.uuid5(uuid.NAMESPACE_DNS, str(obj_id))
 
-                    batch.add_object(
-                        properties=properties,
-                        vector=vector,
-                        uuid=obj_id
-                    )
-            
+                    batch.add_object(properties=properties, vector=vector, uuid=obj_id)
+
             if collection.batch.failed_objects:
                 for failed in collection.batch.failed_objects:
-                    print(f"Failed to import object {failed.object_.uuid}: {failed.message}")
+                    print(
+                        f"Failed to import object {failed.object_.uuid}: {failed.message}"
+                    )
 
     def cleanup(self):
         self.client.close()

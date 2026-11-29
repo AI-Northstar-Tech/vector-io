@@ -1,4 +1,3 @@
-import os
 import pandas as pd
 from tqdm import tqdm
 import weaviate
@@ -150,18 +149,20 @@ class ExportWeaviate(ExportVDB):
             namespace_name = (
                 f"{class_name}_{vec_name}" if vec_name != "default" else class_name
             )
-            
+
             weaviate_dist = None
             if col_config.vector_config and vec_name in col_config.vector_config:
-                weaviate_dist = col_config.vector_config[vec_name].vector_index_config.distance_metric
+                weaviate_dist = col_config.vector_config[
+                    vec_name
+                ].vector_index_config.distance_metric
             else:
                 weaviate_dist = col_config.vector_index_config.distance_metric
-            
+
             dist_metric = WEAVIATE_DISTANCE_MAPPING.get(weaviate_dist, "cosine")
 
             if namespace_name not in self.vdf_meta["namespaces"]:
                 self.vdf_meta["namespaces"][namespace_name] = []
-            
+
             self.vdf_meta["namespaces"][namespace_name].append(
                 {
                     "namespace": namespace_name,
@@ -179,36 +180,44 @@ class ExportWeaviate(ExportVDB):
         # Export data
         objects_list = []
         pbar = tqdm(total=total_count, desc=f"Exporting {class_name}")
-        
+
         for obj in collection.iterator(include_vector=True):
             row = {"id": str(obj.uuid)}
             row.update(obj.properties)
-            
+
             if isinstance(obj.vector, dict):
                 for vec_name, vec_val in obj.vector.items():
                     col_name = vec_name if vec_name != "default" else "vector"
                     row[col_name] = vec_val
             elif obj.vector is not None:
                 row["vector"] = obj.vector
-            
+
             objects_list.append(row)
             pbar.update(1)
-            
+
             if len(objects_list) >= self.args.get("batch_size", 10000):
                 df = pd.DataFrame(objects_list)
                 for vec_name in vector_columns:
                     namespace_name = (
-                        f"{class_name}_{vec_name}" if vec_name != "default" else class_name
+                        f"{class_name}_{vec_name}"
+                        if vec_name != "default"
+                        else class_name
                     )
-                    self.save_vectors_to_parquet(df, namespace_name, self.vdf_meta["namespaces"][namespace_name][-1])
+                    self.save_vectors_to_parquet(
+                        df,
+                        namespace_name,
+                        self.vdf_meta["namespaces"][namespace_name][-1],
+                    )
                 objects_list = []
-        
+
         if objects_list:
             df = pd.DataFrame(objects_list)
             for vec_name in vector_columns:
                 namespace_name = (
                     f"{class_name}_{vec_name}" if vec_name != "default" else class_name
                 )
-                self.save_vectors_to_parquet(df, namespace_name, self.vdf_meta["namespaces"][namespace_name][-1])
-        
+                self.save_vectors_to_parquet(
+                    df, namespace_name, self.vdf_meta["namespaces"][namespace_name][-1]
+                )
+
         pbar.close()
