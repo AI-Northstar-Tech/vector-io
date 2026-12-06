@@ -315,9 +315,7 @@ class ExportWeaviate(ExportVDB):
             meta = metadata.get(obj_id) or {}
             for k, v in meta.items():
                 col_name = (
-                    f"metadata_{k}"
-                    if (k == ID_COLUMN or k in vector_columns)
-                    else k
+                    f"metadata_{k}" if (k == ID_COLUMN or k in vector_columns) else k
                 )
                 row[col_name] = v
             rows.append(row)

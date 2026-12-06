@@ -72,15 +72,11 @@ class FakeWeaviateCollection:
         for obj in objects:
             if isinstance(obj, dict):
                 self.items.append(
-                    FakeWeaviateItem(
-                        obj["uuid"], obj["properties"], obj["vector"]
-                    )
+                    FakeWeaviateItem(obj["uuid"], obj["properties"], obj["vector"])
                 )
             else:
                 self.items.append(
-                    FakeWeaviateItem(
-                        str(obj.uuid), obj.properties, obj.vector
-                    )
+                    FakeWeaviateItem(str(obj.uuid), obj.properties, obj.vector)
                 )
         self.inserted_batches.append(objects)
 
@@ -109,9 +105,7 @@ def test_weaviate_distance_metric_mappings():
     assert standardize_metric("manhattan", DBNames.WEAVIATE) == Distance.MANHATTAN
 
     assert standardize_metric_reverse(Distance.COSINE, DBNames.WEAVIATE) == "cosine"
-    assert (
-        standardize_metric_reverse(Distance.EUCLID, DBNames.WEAVIATE) == "l2-squared"
-    )
+    assert standardize_metric_reverse(Distance.EUCLID, DBNames.WEAVIATE) == "l2-squared"
     assert standardize_metric_reverse(Distance.DOT, DBNames.WEAVIATE) == "dot"
     assert (
         standardize_metric_reverse(Distance.MANHATTAN, DBNames.WEAVIATE) == "manhattan"
@@ -121,7 +115,13 @@ def test_weaviate_distance_metric_mappings():
 def test_create_weaviate_index_class():
     cls = create_weaviate_index_class(
         "Article_Chunk",
-        {"title": "text", "views": "int", "score": "number", "published": "boolean", "tags": "text[]"},
+        {
+            "title": "text",
+            "views": "int",
+            "score": "number",
+            "published": "boolean",
+            "tags": "text[]",
+        },
         vector_columns=["title_vec", "body_vec"],
     )
     assert cls.__name__ == "ArticleChunkIndex"
@@ -142,7 +142,15 @@ def test_make_parser_and_interactive_prompts(tmp_path, monkeypatch):
     subparsers = parser.add_subparsers(dest="vector_database")
     ExportWeaviate.make_parser(subparsers)
     parsed = parser.parse_args(
-        ["weaviate", "--url", "http://localhost:8080", "--classes", "Articles", "--batch_size", "50"]
+        [
+            "weaviate",
+            "--url",
+            "http://localhost:8080",
+            "--classes",
+            "Articles",
+            "--batch_size",
+            "50",
+        ]
     )
     assert parsed.vector_database == "weaviate"
     assert parsed.url == "http://localhost:8080"
@@ -153,7 +161,16 @@ def test_make_parser_and_interactive_prompts(tmp_path, monkeypatch):
     import_subparsers = import_parser.add_subparsers(dest="vector_database")
     ImportWeaviate.make_parser(import_subparsers)
     imp_parsed = import_parser.parse_args(
-        ["weaviate", "--local", "--host", "127.0.0.1", "--port", "8080", "--batch_size", "25"]
+        [
+            "weaviate",
+            "--local",
+            "--host",
+            "127.0.0.1",
+            "--port",
+            "8080",
+            "--batch_size",
+            "25",
+        ]
     )
     assert imp_parsed.local is True
     assert imp_parsed.host == "127.0.0.1"

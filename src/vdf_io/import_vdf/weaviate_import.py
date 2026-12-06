@@ -58,8 +58,10 @@ def to_weaviate_uuid(raw_id: Any) -> str:
     valid = is_str_uuid(id_str)
     if valid:
         return valid
-    if weaviate is not None and hasattr(weaviate, "util") and hasattr(
-        weaviate.util, "generate_uuid5"
+    if (
+        weaviate is not None
+        and hasattr(weaviate, "util")
+        and hasattr(weaviate.util, "generate_uuid5")
     ):
         return str(weaviate.util.generate_uuid5(id_str))
     return str(uuid.uuid5(uuid.NAMESPACE_DNS, id_str))
@@ -286,8 +288,10 @@ class ImportWeaviate(ImportVDB):
     def _insert_batch(self, collection, batch_objects: List[Dict[str, Any]]):
         if not batch_objects:
             return
-        if DataObject is not None and hasattr(collection, "data") and hasattr(
-            collection.data, "insert_many"
+        if (
+            DataObject is not None
+            and hasattr(collection, "data")
+            and hasattr(collection.data, "insert_many")
         ):
             data_objs = [
                 DataObject(
@@ -344,8 +348,7 @@ class ImportWeaviate(ImportVDB):
                     target_class_name, namespace_meta, multi_vector_supported=True
                 )
                 use_named_vectors = len(vector_column_names) > 1 or (
-                    len(vector_column_names) == 1
-                    and vector_column_names[0] != "vector"
+                    len(vector_column_names) == 1 and vector_column_names[0] != "vector"
                 )
 
                 collection = None
@@ -388,9 +391,7 @@ class ImportWeaviate(ImportVDB):
                                 break
 
                             row_dict = row.to_dict()
-                            raw_id = row_dict.get(
-                                self.id_column, len(batch_objects)
-                            )
+                            raw_id = row_dict.get(self.id_column, len(batch_objects))
                             obj_uuid = to_weaviate_uuid(raw_id)
 
                             if use_named_vectors:
@@ -414,9 +415,7 @@ class ImportWeaviate(ImportVDB):
                                     or row_dict[primary_col] is None
                                 ):
                                     continue
-                                vec_payload = self.extract_vector(
-                                    row_dict[primary_col]
-                                )
+                                vec_payload = self.extract_vector(row_dict[primary_col])
                                 if vec_payload is None:
                                     continue
 

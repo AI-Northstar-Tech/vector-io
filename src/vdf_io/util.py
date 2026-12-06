@@ -551,7 +551,11 @@ def create_weaviate_index_class(index_name, schema, vector_columns=None):
     """
     Automatically create a Python class for a Weaviate index/collection based on its schema.
     """
-    sanitized = "".join(part.capitalize() for part in str(index_name).replace("-", "_").split("_") if part)
+    sanitized = "".join(
+        part.capitalize()
+        for part in str(index_name).replace("-", "_").split("_")
+        if part
+    )
     class_name = f"{sanitized or 'Weaviate'}Index"
     type_mapping = {
         "text": str,
@@ -577,7 +581,11 @@ def create_weaviate_index_class(index_name, schema, vector_columns=None):
 
     for field_name, field_type in (schema or {}).items():
         ft_norm = str(field_type).lower().strip()
-        if ft_norm.endswith("[]") or ft_norm.startswith("array") or ft_norm.startswith("list"):
+        if (
+            ft_norm.endswith("[]")
+            or ft_norm.startswith("array")
+            or ft_norm.startswith("list")
+        ):
             attr_type = list
         else:
             attr_type = type_mapping.get(ft_norm, str)
@@ -587,4 +595,3 @@ def create_weaviate_index_class(index_name, schema, vector_columns=None):
         class_attrs.setdefault(vec_col, list)
 
     return type(class_name, (object,), class_attrs)
-
