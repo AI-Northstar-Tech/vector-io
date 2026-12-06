@@ -204,6 +204,7 @@ db_metric_to_standard_metric: Dict[str, Dict[str, Distance]] = {
         "l2-squared": Distance.EUCLID,
         "dot": Distance.DOT,
         "manhattan": Distance.MANHATTAN,
+        "hamming": Distance.MANHATTAN,
     },
     DBNames.VESPA: {
         "angular": Distance.COSINE,
@@ -222,6 +223,14 @@ def standardize_metric(metric, db):
     """
     Standardize the metric name to the one used in the standard library.
     """
+    if hasattr(metric, "value"):
+        metric = metric.value
+    if isinstance(metric, str) and db in db_metric_to_standard_metric:
+        if metric not in db_metric_to_standard_metric[db]:
+            for k in db_metric_to_standard_metric[db]:
+                if isinstance(k, str) and k.lower() == metric.lower():
+                    metric = k
+                    break
     if (
         db in db_metric_to_standard_metric
         and metric in db_metric_to_standard_metric[db]
@@ -536,3 +545,53 @@ def create_turbopuffer_index_class(index_name, schema):
 
     index_class = type(class_name, (object,), class_attrs)
     return index_class
+
+
+def create_weaviate_index_class(index_name, schema, vector_columns=None):
+    """
+    Automatically create a Python class for a Weaviate index/collection based on its schema.
+    """
+    sanitized = "".join(
+        part.capitalize()
+        for part in str(index_name).replace("-", "_").split("_")
+        if part
+    )
+    class_name = f"{sanitized or 'Weaviate'}Index"
+    type_mapping = {
+        "text": str,
+        "string": str,
+        "uuid": str,
+        "date": str,
+        "blob": bytes,
+        "int": int,
+        "integer": int,
+        "int64": int,
+        "number": float,
+        "float": float,
+        "float64": float,
+        "double": float,
+        "boolean": bool,
+        "bool": bool,
+        "object": dict,
+    }
+    class_attrs = {
+        "__collection_name__": index_name,
+        "__vector_columns__": list(vector_columns or ["vector"]),
+    }
+
+    for field_name, field_type in (schema or {}).items():
+        ft_norm = str(field_type).lower().strip()
+        if (
+            ft_norm.endswith("[]")
+            or ft_norm.startswith("array")
+            or ft_norm.startswith("list")
+        ):
+            attr_type = list
+        else:
+            attr_type = type_mapping.get(ft_norm, str)
+        class_attrs[field_name] = attr_type
+
+    for vec_col in class_attrs["__vector_columns__"]:
+        class_attrs.setdefault(vec_col, list)
+
+    return type(class_name, (object,), class_attrs)
