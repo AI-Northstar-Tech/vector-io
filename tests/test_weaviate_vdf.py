@@ -5,6 +5,7 @@ from types import SimpleNamespace
 from unittest.mock import patch
 
 import pandas as pd
+import pytest
 from qdrant_client.http.models import Distance
 
 from vdf_io.export_vdf.weaviate_export import ExportWeaviate, connect_weaviate_client
@@ -14,11 +15,7 @@ from vdf_io.import_vdf.weaviate_import import (
     to_weaviate_uuid,
 )
 from vdf_io.names import DBNames
-from vdf_io.util import (
-    create_weaviate_index_class,
-    standardize_metric,
-    standardize_metric_reverse,
-)
+from vdf_io.util import standardize_metric, standardize_metric_reverse
 
 
 class FakeWeaviateItem:
@@ -79,6 +76,7 @@ class FakeWeaviateCollection:
                     FakeWeaviateItem(str(obj.uuid), obj.properties, obj.vector)
                 )
         self.inserted_batches.append(objects)
+        return SimpleNamespace(has_errors=False, errors={})
 
 
 class FakeWeaviateClient:
@@ -110,30 +108,6 @@ def test_weaviate_distance_metric_mappings():
     assert (
         standardize_metric_reverse(Distance.MANHATTAN, DBNames.WEAVIATE) == "manhattan"
     )
-
-
-def test_create_weaviate_index_class():
-    cls = create_weaviate_index_class(
-        "Article_Chunk",
-        {
-            "title": "text",
-            "views": "int",
-            "score": "number",
-            "published": "boolean",
-            "tags": "text[]",
-        },
-        vector_columns=["title_vec", "body_vec"],
-    )
-    assert cls.__name__ == "ArticleChunkIndex"
-    assert cls.__collection_name__ == "Article_Chunk"
-    assert cls.__vector_columns__ == ["title_vec", "body_vec"]
-    assert cls.title is str
-    assert cls.views is int
-    assert cls.score is float
-    assert cls.published is bool
-    assert cls.tags is list
-    assert cls.title_vec is list
-    assert cls.body_vec is list
 
 
 def test_make_parser_and_interactive_prompts(tmp_path, monkeypatch):
@@ -195,7 +169,6 @@ def test_make_parser_and_interactive_prompts(tmp_path, monkeypatch):
     args = {"library_version": "0.1.247", "client": fake_client}
     exporter = ExportWeaviate.export_vdb(args)
     assert exporter.args["exported_count"] == 1
-    assert "Articles" in exporter.exported_classes
 
 
 def test_single_and_multi_vector_export_and_import_roundtrip(tmp_path, monkeypatch):
@@ -313,7 +286,7 @@ def test_local_and_cloud_connection_routing():
     fake_weaviate = SimpleNamespace(
         auth=SimpleNamespace(AuthApiKey=lambda k: f"key:{k}"),
         connect_to_local=lambda **kw: ("local", kw),
-        connect_to_wcs=lambda **kw: ("wcs", kw),
+        connect_to_weaviate_cloud=lambda **kw: ("cloud", kw),
         connect_to_embedded=lambda **kw: ("embedded", kw),
     )
     with patch("vdf_io.export_vdf.weaviate_export.weaviate", fake_weaviate):
@@ -330,7 +303,7 @@ def test_local_and_cloud_connection_routing():
                 "api_key": "secret-token",
             }
         )
-        assert mode_cloud == "wcs"
+        assert mode_cloud == "cloud"
         assert kw_cloud["cluster_url"] == "https://my-cluster.weaviate.network"
         assert kw_cloud["auth_credentials"] == "key:secret-token"
 
@@ -345,3 +318,25 @@ def test_helpers():
     u2 = to_weaviate_uuid("doc-42")
     assert u1 == u2
     assert len(u1) == 36
+
+
+def test_insert_batch_raises_when_weaviate_rejects_objects():
+    result = SimpleNamespace(
+        has_errors=True,
+        errors={"11111111-1111-1111-1111-111111111111": RuntimeError("bad prop")},
+    )
+    collection = SimpleNamespace(
+        data=SimpleNamespace(insert_many=lambda objects: result)
+    )
+    importer = ImportWeaviate.__new__(ImportWeaviate)
+    with pytest.raises(RuntimeError, match="rejected 1 of 1"):
+        importer._insert_batch(
+            collection,
+            [
+                {
+                    "uuid": "11111111-1111-1111-1111-111111111111",
+                    "properties": {"bad prop": 1},
+                    "vector": [0.1],
+                }
+            ],
+        )

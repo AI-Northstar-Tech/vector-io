@@ -19,16 +19,86 @@ from vdf_io.constants import DEFAULT_BATCH_SIZE, DISK_SPACE_LIMIT, ID_COLUMN
 from vdf_io.export_vdf.vdb_export_cls import ExportVDB
 from vdf_io.meta_types import NamespaceMeta
 from vdf_io.names import DBNames
-from vdf_io.util import (
-    create_weaviate_index_class,
-    set_arg_from_input,
-    set_arg_from_password,
-)
+from vdf_io.util import set_arg_from_input, set_arg_from_password
+
+
+def add_weaviate_args(parser, batch_size, batch_help):
+    """Add the connection and batch options that Weaviate export and import share."""
+    parser.add_argument(
+        "-u",
+        "--url",
+        type=str,
+        help="URL of Weaviate instance (local http://localhost:8080 or cloud URL)",
+    )
+    parser.add_argument("-k", "--api_key", type=str, help="Weaviate API key")
+    parser.add_argument(
+        "--local",
+        action=argparse.BooleanOptionalAction,
+        default=False,
+        help="Connect to a local Weaviate instance (default: False)",
+    )
+    parser.add_argument(
+        "--embedded",
+        action=argparse.BooleanOptionalAction,
+        default=False,
+        help="Connect to an embedded Weaviate instance (default: False)",
+    )
+    parser.add_argument(
+        "--host",
+        type=str,
+        default="localhost",
+        help="Host for local Weaviate connection (default: localhost)",
+    )
+    parser.add_argument(
+        "--port",
+        type=int,
+        default=8080,
+        help="HTTP port for local Weaviate connection (default: 8080)",
+    )
+    parser.add_argument(
+        "--grpc_port",
+        type=int,
+        default=50051,
+        help="gRPC port for local Weaviate connection (default: 50051)",
+    )
+    parser.add_argument("--batch_size", type=int, default=batch_size, help=batch_help)
+
+
+def resolve_connection_args(args: Dict[str, Any]) -> None:
+    """Ask for the URL and API key when they were not given."""
+    if not args.get("local") and not args.get("embedded"):
+        set_arg_from_input(
+            args,
+            "url",
+            "Enter the URL of Weaviate instance (hit return for local 'http://localhost:8080'): ",
+            str,
+            default_value="http://localhost:8080",
+            env_var="WEAVIATE_URL",
+        )
+    parsed = urlparse(
+        args.get("url", "")
+        if "://" in (args.get("url") or "")
+        else f"http://{args.get('url') or 'localhost:8080'}"
+    )
+    is_local_url = (parsed.hostname or "").lower() in (
+        "localhost",
+        "127.0.0.1",
+        "0.0.0.0",
+    )
+    if not args.get("local") and not args.get("embedded") and not is_local_url:
+        set_arg_from_password(
+            args,
+            "api_key",
+            "Enter the Weaviate API key (hit return to skip for unauthenticated instance): ",
+            "WEAVIATE_API_KEY",
+        )
+    elif args.get("api_key") is None and os.getenv("WEAVIATE_API_KEY"):
+        args["api_key"] = os.getenv("WEAVIATE_API_KEY")
 
 
 def connect_weaviate_client(args: Dict[str, Any]):
     """
-    Connect to a local, embedded, custom, or Weaviate Cloud (WCS/WCD) instance.
+    Connect to a local, embedded, or Weaviate Cloud instance.
     """
     if args.get("client") is not None:
         return args["client"]
@@ -39,19 +109,12 @@ def connect_weaviate_client(args: Dict[str, Any]):
 
     url = (args.get("url") or "").strip()
     api_key = (args.get("api_key") or "").strip() or None
-    is_local = bool(args.get("local", False))
-    is_embedded = bool(args.get("embedded", False))
     host = args.get("host") or "localhost"
     port = int(args.get("port") or 8080)
     grpc_port = int(args.get("grpc_port") or 50051)
+    auth_credentials = weaviate.auth.AuthApiKey(api_key) if api_key else None
 
-    auth_credentials = (
-        weaviate.auth.AuthApiKey(api_key)
-        if (api_key and hasattr(weaviate, "auth"))
-        else None
-    )
-
-    if is_embedded:
+    if args.get("embedded"):
         return weaviate.connect_to_embedded(
             port=port,
             grpc_port=grpc_port,
@@ -60,23 +123,16 @@ def connect_weaviate_client(args: Dict[str, Any]):
     if url:
         parsed = urlparse(url if "://" in url else f"http://{url}")
         hostname = (parsed.hostname or "").lower()
-        if hostname in ("localhost", "127.0.0.1", "0.0.0.0") or is_local:
-            resolved_port = parsed.port or port
+        if hostname in ("localhost", "127.0.0.1", "0.0.0.0") or args.get("local"):
             return weaviate.connect_to_local(
                 host=hostname or host,
-                port=resolved_port,
+                port=parsed.port or port,
                 grpc_port=grpc_port,
                 auth_credentials=auth_credentials,
                 skip_init_checks=True,
             )
-        if hasattr(weaviate, "connect_to_weaviate_cloud"):
-            return weaviate.connect_to_weaviate_cloud(
-                cluster_url=url,
-                auth_credentials=auth_credentials,
-                skip_init_checks=True,
-            )
-        return weaviate.connect_to_wcs(
-            cluster_url=url,
+        return weaviate.connect_to_weaviate_cloud(
+            cluster_url=url if "://" in url else f"https://{url}",
             auth_credentials=auth_credentials,
             skip_init_checks=True,
         )
@@ -99,88 +155,20 @@ class ExportWeaviate(ExportVDB):
             cls.DB_NAME_SLUG, help="Export data from Weaviate"
         )
         parser_weaviate.add_argument(
-            "-u",
-            "--url",
-            type=str,
-            help="URL of Weaviate instance (local http://localhost:8080 or WCS cloud URL)",
-        )
-        parser_weaviate.add_argument(
-            "-k", "--api_key", type=str, help="Weaviate API key"
-        )
-        parser_weaviate.add_argument(
             "-c",
             "--classes",
             type=str,
             help="Classes/collections to export (comma-separated, default: all)",
         )
-        parser_weaviate.add_argument(
-            "--local",
-            action=argparse.BooleanOptionalAction,
-            default=False,
-            help="Connect to a local Weaviate instance (default: False)",
-        )
-        parser_weaviate.add_argument(
-            "--embedded",
-            action=argparse.BooleanOptionalAction,
-            default=False,
-            help="Connect to an embedded Weaviate instance (default: False)",
-        )
-        parser_weaviate.add_argument(
-            "--host",
-            type=str,
-            default="localhost",
-            help="Host for local Weaviate connection (default: localhost)",
-        )
-        parser_weaviate.add_argument(
-            "--port",
-            type=int,
-            default=8080,
-            help="HTTP port for local Weaviate connection (default: 8080)",
-        )
-        parser_weaviate.add_argument(
-            "--grpc_port",
-            type=int,
-            default=50051,
-            help="gRPC port for local Weaviate connection (default: 50051)",
-        )
-        parser_weaviate.add_argument(
-            "--batch_size",
-            type=int,
-            default=DEFAULT_BATCH_SIZE,
-            help=f"Batch size for exporting data (default: {DEFAULT_BATCH_SIZE})",
+        add_weaviate_args(
+            parser_weaviate,
+            DEFAULT_BATCH_SIZE,
+            f"Batch size for exporting data (default: {DEFAULT_BATCH_SIZE})",
         )
 
     @classmethod
     def export_vdb(cls, args):
-        if not args.get("local") and not args.get("embedded"):
-            set_arg_from_input(
-                args,
-                "url",
-                "Enter the URL of Weaviate instance (hit return for local 'http://localhost:8080'): ",
-                str,
-                default_value="http://localhost:8080",
-                env_var="WEAVIATE_URL",
-            )
-        parsed = urlparse(
-            args.get("url", "")
-            if "://" in (args.get("url") or "")
-            else f"http://{args.get('url') or 'localhost:8080'}"
-        )
-        is_local_url = (parsed.hostname or "").lower() in (
-            "localhost",
-            "127.0.0.1",
-            "0.0.0.0",
-        )
-        if not args.get("local") and not args.get("embedded") and not is_local_url:
-            set_arg_from_password(
-                args,
-                "api_key",
-                "Enter the Weaviate API key (hit return to skip for unauthenticated instance): ",
-                "WEAVIATE_API_KEY",
-            )
-        elif args.get("api_key") is None and os.getenv("WEAVIATE_API_KEY"):
-            args["api_key"] = os.getenv("WEAVIATE_API_KEY")
-
+        resolve_connection_args(args)
         set_arg_from_input(
             args,
             "batch_size",
@@ -204,14 +192,10 @@ class ExportWeaviate(ExportVDB):
     def __init__(self, args):
         super().__init__(args)
         self.client = connect_weaviate_client(self.args)
-        self.exported_classes: Dict[str, type] = {}
         self.all_classes: List[str] = []
 
     def get_all_index_names(self) -> List[str]:
-        raw_collections = self.client.collections.list_all()
-        if isinstance(raw_collections, dict):
-            return list(raw_collections.keys())
-        return [str(c) for c in raw_collections]
+        return list(self.client.collections.list_all().keys())
 
     def get_index_names(self) -> List[str]:
         if not self.all_classes:
@@ -227,67 +211,60 @@ class ExportWeaviate(ExportVDB):
             )
         return [c for c in self.all_classes if c in input_classes]
 
-    def _extract_collection_schema_and_metric(self, collection, class_name: str):
+    def _get_declared_vector_columns(self, collection) -> List[str]:
         """
-        Inspect a Weaviate collection config to extract property types, distance metric,
-        and raw index configuration.
+        Return the named vector columns in the order stored in the collection config.
+        The iterator can return named vectors in any order, so the config order is
+        used to keep the first vector column stable between exports.
         """
-        schema_props: Dict[str, str] = {}
-        distance_metric: Optional[str] = "cosine"
+        try:
+            cfg = collection.config.get()
+            vector_config = getattr(cfg, "vector_config", None)
+            if isinstance(vector_config, dict):
+                return [
+                    str(name) for name in vector_config.keys() if str(name) != "default"
+                ]
+        except Exception:
+            pass
+        return []
+
+    @staticmethod
+    def _order_vector_columns(declared: List[str], seen: List[str]) -> List[str]:
+        """Declared columns first (if they had data), then any other seen column."""
+        ordered = [col for col in declared if col in seen]
+        ordered.extend(col for col in seen if col not in ordered)
+        return ordered
+
+    def _get_index_config_and_metric(self, collection, class_name: str):
+        """Return the collection config as a dict and its distance metric."""
         index_config: Optional[Dict[str, Any]] = None
+        distance_metric = "cosine"
 
         try:
             cfg = collection.config.get()
-            if hasattr(cfg, "to_dict"):
-                index_config = cfg.to_dict()
-            elif isinstance(cfg, dict):
-                index_config = cfg
+            index_config = cfg.to_dict() if hasattr(cfg, "to_dict") else cfg
 
-            props = getattr(cfg, "properties", None)
-            if props is None and isinstance(cfg, dict):
-                props = cfg.get("properties", [])
-            for p in props or []:
-                p_name = getattr(p, "name", None) or (
-                    p.get("name") if isinstance(p, dict) else None
-                )
-                p_dtype = getattr(p, "data_type", None) or (
-                    p.get("dataType") if isinstance(p, dict) else "text"
-                )
-                if hasattr(p_dtype, "value"):
-                    p_dtype = p_dtype.value
-                elif isinstance(p_dtype, list) and p_dtype:
-                    p_dtype = str(p_dtype[0])
-                if p_name:
-                    schema_props[str(p_name)] = str(p_dtype)
-
-            # Extract distance metric from vector_index_config or vector_config
             vec_idx_cfg = getattr(cfg, "vector_index_config", None)
-            if vec_idx_cfg and getattr(vec_idx_cfg, "distance_metric", None):
+            if (
+                vec_idx_cfg is not None
+                and getattr(vec_idx_cfg, "distance_metric", None) is not None
+            ):
                 dm = vec_idx_cfg.distance_metric
                 distance_metric = dm.value if hasattr(dm, "value") else str(dm)
-            elif getattr(cfg, "vector_config", None) and isinstance(
-                cfg.vector_config, dict
-            ):
-                first_named = next(iter(cfg.vector_config.values()), None)
-                if (
-                    first_named
-                    and getattr(first_named, "vector_index_config", None)
-                    and getattr(
-                        first_named.vector_index_config, "distance_metric", None
-                    )
-                ):
-                    dm = first_named.vector_index_config.distance_metric
-                    distance_metric = dm.value if hasattr(dm, "value") else str(dm)
-            elif isinstance(index_config, dict):
-                vic = index_config.get("vectorIndexConfig") or {}
-                if vic.get("distance"):
-                    distance_metric = str(vic["distance"])
+            elif isinstance(getattr(cfg, "vector_config", None), dict):
+                for named in cfg.vector_config.values():
+                    named_idx = getattr(named, "vector_index_config", None)
+                    if (
+                        named_idx is not None
+                        and getattr(named_idx, "distance_metric", None) is not None
+                    ):
+                        dm = named_idx.distance_metric
+                        distance_metric = dm.value if hasattr(dm, "value") else str(dm)
+                        break
         except Exception as e:
-            tqdm.write(
-                f"Warning: Could not read full config for class '{class_name}': {e}"
-            )
+            tqdm.write(f"Warning: Could not read config for class '{class_name}': {e}")
 
-        return schema_props, distance_metric, index_config
+        return index_config, distance_metric
 
     def _save_multi_vectors_to_parquet(
         self,
@@ -345,11 +322,10 @@ class ExportWeaviate(ExportVDB):
         except Exception:
             total_count = 0
 
-        (
-            schema_props,
-            distance_metric,
-            index_config,
-        ) = self._extract_collection_schema_and_metric(collection, class_name)
+        index_config, distance_metric = self._get_index_config_and_metric(
+            collection, class_name
+        )
+        declared_vector_columns = self._get_declared_vector_columns(collection)
 
         records_by_id: Dict[str, Dict[str, List[float]]] = {}
         metadata: Dict[str, Dict[str, Any]] = {}
@@ -386,10 +362,6 @@ class ExportWeaviate(ExportVDB):
                 if vec_val and vec_col not in vector_dims:
                     vector_dims[vec_col] = len(vec_val)
 
-            for prop_k, prop_v in props.items():
-                if prop_k not in schema_props and prop_v is not None:
-                    schema_props[prop_k] = type(prop_v).__name__
-
             records_by_id[obj_id] = vec_map
             metadata[obj_id] = props
             pbar.update(1)
@@ -402,7 +374,9 @@ class ExportWeaviate(ExportVDB):
                 num_vectors_exported += self._save_multi_vectors_to_parquet(
                     records_by_id,
                     metadata,
-                    vector_columns or ["vector"],
+                    self._order_vector_columns(
+                        declared_vector_columns, vector_columns or ["vector"]
+                    ),
                     vectors_directory,
                 )
                 records_by_id = {}
@@ -412,23 +386,21 @@ class ExportWeaviate(ExportVDB):
             num_vectors_exported += self._save_multi_vectors_to_parquet(
                 records_by_id,
                 metadata,
-                vector_columns or ["vector"],
+                self._order_vector_columns(
+                    declared_vector_columns, vector_columns or ["vector"]
+                ),
                 vectors_directory,
             )
 
         pbar.close()
 
-        if not vector_columns:
-            vector_columns = ["vector"]
+        vector_columns = self._order_vector_columns(
+            declared_vector_columns, vector_columns or ["vector"]
+        )
 
         primary_dim = vector_dims.get(vector_columns[0], 0)
         if total_count == 0:
             total_count = num_vectors_exported
-
-        # Automatically generate Python class for the exported index
-        self.exported_classes[class_name] = create_weaviate_index_class(
-            class_name, schema_props, vector_columns=vector_columns
-        )
 
         namespace_meta = self.get_namespace_meta(
             class_name,

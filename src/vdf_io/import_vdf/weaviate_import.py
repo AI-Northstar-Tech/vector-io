@@ -1,8 +1,5 @@
-import argparse
-import os
-from typing import Any, Dict, List
-from urllib.parse import urlparse
 import uuid
+from typing import Any, Dict, List
 
 from dotenv import load_dotenv
 import numpy as np
@@ -10,11 +7,9 @@ import pandas as pd
 from tqdm import tqdm
 
 try:
-    import weaviate
     from weaviate.classes.config import Configure, DataType, Property, VectorDistances
     from weaviate.classes.data import DataObject
 except ImportError:
-    weaviate = None
     Configure = None
     DataType = None
     Property = None
@@ -22,7 +17,11 @@ except ImportError:
     DataObject = None
 
 from vdf_io.constants import DEFAULT_BATCH_SIZE, INT_MAX
-from vdf_io.export_vdf.weaviate_export import connect_weaviate_client
+from vdf_io.export_vdf.weaviate_export import (
+    add_weaviate_args,
+    connect_weaviate_client,
+    resolve_connection_args,
+)
 from vdf_io.import_vdf.vdf_import_cls import ImportVDB
 from vdf_io.meta_types import NamespaceMeta
 from vdf_io.names import DBNames
@@ -32,7 +31,6 @@ from vdf_io.util import (
     divide_into_batches,
     is_str_uuid,
     set_arg_from_input,
-    set_arg_from_password,
     standardize_metric_reverse,
 )
 
@@ -58,13 +56,20 @@ def to_weaviate_uuid(raw_id: Any) -> str:
     valid = is_str_uuid(id_str)
     if valid:
         return valid
-    if (
-        weaviate is not None
-        and hasattr(weaviate, "util")
-        and hasattr(weaviate.util, "generate_uuid5")
-    ):
-        return str(weaviate.util.generate_uuid5(id_str))
     return str(uuid.uuid5(uuid.NAMESPACE_DNS, id_str))
+
+
+def format_property_name(name: Any) -> str:
+    """Make a column name valid as a Weaviate property name."""
+    prop_name = str(name).replace(" ", "_").replace("-", "_")
+    if not prop_name or prop_name[0].isdigit():
+        prop_name = f"p_{prop_name}"
+    return prop_name
+
+
+def uses_named_vectors(vector_column_names: List[str]) -> bool:
+    """Weaviate needs named vectors unless the only column is called 'vector'."""
+    return len(vector_column_names) > 1 or vector_column_names[0] != "vector"
 
 
 class ImportWeaviate(ImportVDB):
@@ -75,83 +80,15 @@ class ImportWeaviate(ImportVDB):
         parser_weaviate = subparsers.add_parser(
             cls.DB_NAME_SLUG, help="Import data to Weaviate"
         )
-        parser_weaviate.add_argument(
-            "-u",
-            "--url",
-            type=str,
-            help="URL of Weaviate instance (local http://localhost:8080 or WCS cloud URL)",
-        )
-        parser_weaviate.add_argument(
-            "-k", "--api_key", type=str, help="Weaviate API key"
-        )
-        parser_weaviate.add_argument(
-            "--local",
-            action=argparse.BooleanOptionalAction,
-            default=False,
-            help="Connect to a local Weaviate instance (default: False)",
-        )
-        parser_weaviate.add_argument(
-            "--embedded",
-            action=argparse.BooleanOptionalAction,
-            default=False,
-            help="Connect to an embedded Weaviate instance (default: False)",
-        )
-        parser_weaviate.add_argument(
-            "--host",
-            type=str,
-            default="localhost",
-            help="Host for local Weaviate connection (default: localhost)",
-        )
-        parser_weaviate.add_argument(
-            "--port",
-            type=int,
-            default=8080,
-            help="HTTP port for local Weaviate connection (default: 8080)",
-        )
-        parser_weaviate.add_argument(
-            "--grpc_port",
-            type=int,
-            default=50051,
-            help="gRPC port for local Weaviate connection (default: 50051)",
-        )
-        parser_weaviate.add_argument(
-            "--batch_size",
-            type=int,
-            default=100,
-            help="Batch size for importing objects into Weaviate (default: 100)",
+        add_weaviate_args(
+            parser_weaviate,
+            100,
+            "Batch size for importing objects into Weaviate (default: 100)",
         )
 
     @classmethod
     def import_vdb(cls, args):
-        if not args.get("local") and not args.get("embedded"):
-            set_arg_from_input(
-                args,
-                "url",
-                "Enter the URL of Weaviate instance (hit return for local 'http://localhost:8080'): ",
-                str,
-                default_value="http://localhost:8080",
-                env_var="WEAVIATE_URL",
-            )
-        parsed = urlparse(
-            args.get("url", "")
-            if "://" in (args.get("url") or "")
-            else f"http://{args.get('url') or 'localhost:8080'}"
-        )
-        is_local_url = (parsed.hostname or "").lower() in (
-            "localhost",
-            "127.0.0.1",
-            "0.0.0.0",
-        )
-        if not args.get("local") and not args.get("embedded") and not is_local_url:
-            set_arg_from_password(
-                args,
-                "api_key",
-                "Enter the Weaviate API key (hit return to skip for unauthenticated instance): ",
-                "WEAVIATE_API_KEY",
-            )
-        elif args.get("api_key") is None and os.getenv("WEAVIATE_API_KEY"):
-            args["api_key"] = os.getenv("WEAVIATE_API_KEY")
-
+        resolve_connection_args(args)
         set_arg_from_input(
             args,
             "batch_size",
@@ -169,36 +106,26 @@ class ImportWeaviate(ImportVDB):
         self.client = connect_weaviate_client(self.args)
 
     def get_all_index_names(self) -> List[str]:
-        raw_collections = self.client.collections.list_all()
-        if isinstance(raw_collections, dict):
-            return list(raw_collections.keys())
-        return [str(c) for c in raw_collections]
+        return list(self.client.collections.list_all().keys())
 
     def _resolve_distance_enum(self, metric_value):
         metric_name = standardize_metric_reverse(metric_value, self.DB_NAME_SLUG)
-        if VectorDistances is None:
-            return metric_name
         mapping = {
             "cosine": VectorDistances.COSINE,
             "l2-squared": VectorDistances.L2_SQUARED,
             "dot": VectorDistances.DOT,
             "manhattan": VectorDistances.MANHATTAN,
-            "hamming": getattr(VectorDistances, "HAMMING", VectorDistances.MANHATTAN),
         }
         return mapping.get(metric_name, VectorDistances.COSINE)
 
     def _infer_properties_from_df(
         self, df: pd.DataFrame, excluded_cols: List[str]
     ) -> List[Any]:
-        if Property is None or DataType is None:
-            return []
         properties = []
         for col in df.columns:
             if col in excluded_cols:
                 continue
-            prop_name = col.replace(" ", "_").replace("-", "_")
-            if not prop_name or prop_name[0].isdigit():
-                prop_name = f"p_{prop_name}"
+            prop_name = format_property_name(col)
             series = df[col].dropna()
             dtype = DataType.TEXT
             if len(series) > 0:
@@ -243,24 +170,21 @@ class ImportWeaviate(ImportVDB):
         if properties:
             create_kwargs["properties"] = properties
 
-        if Configure is not None:
-            if len(vector_column_names) > 1 or (
-                len(vector_column_names) == 1 and vector_column_names[0] != "vector"
-            ):
-                create_kwargs["vectorizer_config"] = [
-                    Configure.NamedVectors.none(
-                        name=vec_col,
-                        vector_index_config=Configure.VectorIndex.hnsw(
-                            distance_metric=distance_enum
-                        ),
-                    )
-                    for vec_col in vector_column_names
-                ]
-            else:
-                create_kwargs["vectorizer_config"] = Configure.Vectorizer.none()
-                create_kwargs["vector_index_config"] = Configure.VectorIndex.hnsw(
-                    distance_metric=distance_enum
+        if uses_named_vectors(vector_column_names):
+            create_kwargs["vectorizer_config"] = [
+                Configure.NamedVectors.none(
+                    name=vec_col,
+                    vector_index_config=Configure.VectorIndex.hnsw(
+                        distance_metric=distance_enum
+                    ),
                 )
+                for vec_col in vector_column_names
+            ]
+        else:
+            create_kwargs["vectorizer_config"] = Configure.Vectorizer.none()
+            create_kwargs["vector_index_config"] = Configure.VectorIndex.hnsw(
+                distance_metric=distance_enum
+            )
 
         self.client.collections.create(**create_kwargs)
         return self.client.collections.get(class_name)
@@ -279,21 +203,16 @@ class ImportWeaviate(ImportVDB):
                 val = val.tolist()
             elif isinstance(val, np.generic):
                 val = val.item()
-            prop_name = k.replace(" ", "_").replace("-", "_")
-            if not prop_name or prop_name[0].isdigit():
-                prop_name = f"p_{prop_name}"
-            props[prop_name] = val
+            props[format_property_name(k)] = val
         return props
 
-    def _insert_batch(self, collection, batch_objects: List[Dict[str, Any]]):
+    def _insert_batch(self, collection, batch_objects: List[Dict[str, Any]]) -> int:
+        """Insert one batch and raise if Weaviate rejected any object."""
         if not batch_objects:
-            return
-        if (
-            DataObject is not None
-            and hasattr(collection, "data")
-            and hasattr(collection.data, "insert_many")
-        ):
-            data_objs = [
+            return 0
+
+        result = collection.data.insert_many(
+            [
                 DataObject(
                     uuid=obj["uuid"],
                     properties=obj["properties"],
@@ -301,19 +220,15 @@ class ImportWeaviate(ImportVDB):
                 )
                 for obj in batch_objects
             ]
-            collection.data.insert_many(data_objs)
-            return
-
-        if hasattr(collection, "data") and hasattr(collection.data, "insert_many"):
-            collection.data.insert_many(batch_objects)
-            return
-
-        for obj in batch_objects:
-            collection.data.insert(
-                uuid=obj["uuid"],
-                properties=obj["properties"],
-                vector=obj["vector"],
+        )
+        if result.has_errors:
+            sample = list(result.errors.values())[:3]
+            details = "; ".join(str(getattr(err, "message", err)) for err in sample)
+            raise RuntimeError(
+                f"Weaviate rejected {len(result.errors)} of {len(batch_objects)} "
+                f"objects. First errors: {details}"
             )
+        return len(batch_objects)
 
     def upsert_data(self):
         self.total_imported_count = 0
@@ -323,7 +238,7 @@ class ImportWeaviate(ImportVDB):
             raise ValueError("No indexes found in VDF_META.json")
 
         existing_collections = self.get_all_index_names()
-        batch_size = int(self.args.get("batch_size") or 100 or DEFAULT_BATCH_SIZE)
+        batch_size = int(self.args.get("batch_size") or DEFAULT_BATCH_SIZE)
 
         for index_name, index_meta in tqdm(
             indexes_content.items(), desc="Importing Weaviate classes"
@@ -347,9 +262,7 @@ class ImportWeaviate(ImportVDB):
                 vector_column_names, _ = self.get_vector_column_name(
                     target_class_name, namespace_meta, multi_vector_supported=True
                 )
-                use_named_vectors = len(vector_column_names) > 1 or (
-                    len(vector_column_names) == 1 and vector_column_names[0] != "vector"
-                )
+                use_named_vectors = uses_named_vectors(vector_column_names)
 
                 collection = None
                 for file in tqdm(parquet_files, desc="Iterating parquet files"):
@@ -431,8 +344,9 @@ class ImportWeaviate(ImportVDB):
                                 }
                             )
 
-                        self._insert_batch(collection, batch_objects)
-                        self.total_imported_count += len(batch_objects)
+                        self.total_imported_count += self._insert_batch(
+                            collection, batch_objects
+                        )
                         if max_hit:
                             break
                     if max_hit:
