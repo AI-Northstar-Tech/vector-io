@@ -204,6 +204,7 @@ db_metric_to_standard_metric: Dict[str, Dict[str, Distance]] = {
         "l2-squared": Distance.EUCLID,
         "dot": Distance.DOT,
         "manhattan": Distance.MANHATTAN,
+        "hamming": Distance.MANHATTAN,
     },
     DBNames.VESPA: {
         "angular": Distance.COSINE,
@@ -222,6 +223,14 @@ def standardize_metric(metric, db):
     """
     Standardize the metric name to the one used in the standard library.
     """
+    if hasattr(metric, "value"):
+        metric = metric.value
+    if isinstance(metric, str) and db in db_metric_to_standard_metric:
+        if metric not in db_metric_to_standard_metric[db]:
+            for k in db_metric_to_standard_metric[db]:
+                if isinstance(k, str) and k.lower() == metric.lower():
+                    metric = k
+                    break
     if (
         db in db_metric_to_standard_metric
         and metric in db_metric_to_standard_metric[db]
