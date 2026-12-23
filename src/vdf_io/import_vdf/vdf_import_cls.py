@@ -9,12 +9,11 @@ import abc
 from tqdm import tqdm
 from halo import Halo
 
-from qdrant_client.http.models import Distance
-
 import vdf_io
 from vdf_io.constants import ID_COLUMN
 from vdf_io.meta_types import NamespaceMeta, VDFMeta
 from vdf_io.util import (
+    Distance,
     expand_shorthand_path,
     extract_data_hash,
     get_final_data_path,

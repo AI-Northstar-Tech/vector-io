@@ -44,6 +44,7 @@ See the [Contributing](#contributing) section to add support for your favorite v
 | DataStax Astra DB              | ✅     | ✅     |
 | Chroma                         | ✅     | ✅     |
 | Turbopuffer                    | ✅     | ✅     |
+| Weaviate                       | ✅     | ✅     |
 
 </details>
 
@@ -67,7 +68,6 @@ See the [Contributing](#contributing) section to add support for your favorite v
 | Vector Database                | Import | Export |
 |--------------------------------|--------|--------|
 | Azure AI Search                | ❌     | ❌     |
-| Weaviate                       | ❌     | ❌     |
 | MongoDB Atlas                  | ❌     | ❌     |
 | OpenSearch                     | ❌     | ❌     |
 | Apache Cassandra               | ❌     | ❌     |
@@ -256,6 +256,19 @@ reembed_vdf -d /path/to/vdf/dataset -m sentence-transformers/all-MiniLM-L6-v2 -t
 ```
 
 Follow the prompt to select the index and id range to export.
+
+### Weaviate
+
+```bash
+export_vdf weaviate --url http://localhost:8080 --classes Article,Book
+import_vdf -d ./dataset weaviate --url http://localhost:8080
+```
+
+Leave the collection prompt blank to export all collections. Local instances
+use gRPC port 50051. For Weaviate Cloud, use the HTTPS cluster URL and set
+`WEAVIATE_API_KEY` or enter the key at the prompt. Named vectors occupy
+separate Parquet columns. Import preserves UUIDs and creates missing
+collections with self-provided vectors.
 
 ## Contributing
 

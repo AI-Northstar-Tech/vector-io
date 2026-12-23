@@ -23,7 +23,7 @@ pyvespa
 lancedb
 chromadb
 txtai
-weaviate-client>=4.0.0
+weaviate-client>=4.17.0,<5
 astrapy
 cassandra-driver
 tenacity
