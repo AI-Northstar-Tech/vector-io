@@ -29,6 +29,7 @@ except ModuleNotFoundError as exc:
         DOT = "Dot"
         MANHATTAN = "Manhattan"
 
+
 from vdf_io.constants import ID_COLUMN, INT_MAX
 from vdf_io.names import DBNames
 
