@@ -15,7 +15,20 @@ from tqdm import tqdm
 from PIL import Image
 from halo import Halo
 
-from qdrant_client.http.models import Distance
+try:
+    from qdrant_client.http.models import Distance
+except ModuleNotFoundError as exc:
+    if exc.name != "qdrant_client":
+        raise
+    from enum import Enum
+
+    # Allow non-Qdrant adapters to read and write standard VDF metrics.
+    class Distance(str, Enum):
+        COSINE = "Cosine"
+        EUCLID = "Euclid"
+        DOT = "Dot"
+        MANHATTAN = "Manhattan"
+
 
 from vdf_io.constants import ID_COLUMN, INT_MAX
 from vdf_io.names import DBNames
